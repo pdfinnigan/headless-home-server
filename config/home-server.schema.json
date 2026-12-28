@@ -158,7 +158,8 @@
                   "pattern": "^(oauth:(claude|chatgpt)|bearer:[a-z0-9][a-z0-9-]*)$"
                 },
                 "description": "Who may use it: oauth:claude (Claude's apps), oauth:chatgpt, bearer:<name>. Nobody else."
-              }
+              },
+              "featureRequests": { "type": "boolean", "description": "false keeps the gateway's <name>_feature_request tool out of this namespace when gateway.featureRequests is on." }
             }
           },
           "source": {
@@ -267,6 +268,14 @@
           "type": "array",
           "items": { "type": "string" },
           "description": "Namespaces to leave off the public status page (GET /stats/history), e.g. an older URL for the same server."
+        },
+        "featureRequests": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "admin": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,30}$", "description": "The namespace (e.g. ops) that also gets feature_requests_list and feature_request_update, for reading and triaging requests." }
+          },
+          "description": "Turn on feature requests: every MCP namespace gets <name>_feature_request, answered by the gateway and stored in its usage database, and GET /requests lists them after sign-in. A service opts out with mcp.featureRequests false."
         },
         "publicFeedTools": {
           "type": "array",

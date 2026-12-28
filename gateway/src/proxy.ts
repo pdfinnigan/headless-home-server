@@ -19,8 +19,9 @@
 import { clientFamily } from "./clients";
 import { decodeUtf8, declaredContentLength, readCapped } from "./body";
 import { isPlainObject } from "./json";
+import { callGatewayTool, gatewayTools, isGatewayTool, requestInstructions } from "./feature-requests";
 import type { Namespace } from "./namespaces";
-import type { RequestMeta } from "./usage";
+import { surfaceOf, type RequestMeta } from "./usage";
 
 const MAX_BODY_BYTES = 1_048_576;
 
@@ -204,7 +205,7 @@ function stripRoots(message: Record<string, unknown>): boolean {
 	return stripped;
 }
 
-function toolListMessage(message: unknown, allowed: Set<string>): unknown | "reject" {
+function toolListMessage(message: unknown, allowed: Set<string>, extra: unknown[] = []): unknown | "reject" {
 	if (!isPlainObject(message) || !("result" in message) || !isPlainObject(message.result)) return message;
 	if (!("tools" in message.result)) return message;
 	const tools = message.result.tools;
@@ -214,10 +215,14 @@ function toolListMessage(message: unknown, allowed: Set<string>): unknown | "rej
 		if (!isPlainObject(tool) || typeof tool.name !== "string") return "reject";
 		if (allowed.has(tool.name)) filtered.push(tool);
 	}
+	// On a paged listing, only the last page gets the gateway's own tools.
+	if (!("nextCursor" in message.result) || message.result.nextCursor == null) filtered.push(...extra);
 	return { ...message, result: { ...message.result, tools: filtered } };
 }
 
-function filterSse(text: string, allowed: Set<string>): string | "reject" {
+type Transform = (message: unknown) => unknown | "reject";
+
+function rewriteSse(text: string, transform: Transform): string | "reject" {
 	const lines = text.split("\n");
 	const out: string[] = [];
 	for (const line of lines) {
@@ -238,56 +243,57 @@ function filterSse(text: string, allowed: Set<string>): string | "reject" {
 		} catch {
 			return "reject";
 		}
-		const filtered = toolListMessage(parsed, allowed);
-		if (filtered === "reject") return "reject";
-		out.push(`data: ${JSON.stringify(filtered)}${carriage ? "\r" : ""}`);
+		const rewritten = transform(parsed);
+		if (rewritten === "reject") return "reject";
+		out.push(`data: ${JSON.stringify(rewritten)}${carriage ? "\r" : ""}`);
 	}
 	return out.join("\n");
 }
 
-async function filterToolsList(upstream: Response, allowed: Set<string>, label: string): Promise<Response> {
+/**
+ * Rewrite each JSON-RPC message in a 2xx response (plain JSON or SSE). "reject" from the transform,
+ * or a body that can't be read, becomes 502: a listing the gate can't check is never passed on.
+ */
+async function rewriteResponse(upstream: Response, label: string, rpc: string, transform: Transform): Promise<Response> {
 	const headers = forwardedResponseHeaders(upstream);
 	if (upstream.status < 200 || upstream.status >= 300) {
 		return new Response(upstream.body, { status: upstream.status, headers });
 	}
+	const unavailable = (reason: string) => {
+		log({ evt: "upstream_error", caller: label, rpc, reason });
+		return new Response("Upstream unavailable", { status: 502, headers: { "Cache-Control": "no-store" } });
+	};
 
 	const bytes = await readCapped(upstream.body, MAX_BODY_BYTES, declaredContentLength(upstream.headers));
-	if (bytes === "too_large") {
-		log({ evt: "upstream_error", caller: label, rpc: "tools/list", reason: "response_too_large" });
-		return new Response("Upstream unavailable", { status: 502, headers: { "Cache-Control": "no-store" } });
-	}
+	if (bytes === "too_large") return unavailable("response_too_large");
 	const text = decodeUtf8(bytes);
-	if (text === null) {
-		log({ evt: "upstream_error", caller: label, rpc: "tools/list", reason: "response_not_utf8" });
-		return new Response("Upstream unavailable", { status: 502, headers: { "Cache-Control": "no-store" } });
-	}
+	if (text === null) return unavailable("response_not_utf8");
 
 	const contentType = upstream.headers.get("content-type") ?? "";
 	let nextBody: string;
 	if (contentType.includes("text/event-stream")) {
-		const filtered = filterSse(text, allowed);
-		if (filtered === "reject") {
-			log({ evt: "upstream_error", caller: label, rpc: "tools/list", reason: "unlistable_tools" });
-			return new Response("Upstream unavailable", { status: 502, headers: { "Cache-Control": "no-store" } });
-		}
-		nextBody = filtered;
+		const rewritten = rewriteSse(text, transform);
+		if (rewritten === "reject") return unavailable("unlistable_tools");
+		nextBody = rewritten;
 	} else {
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(text);
 		} catch {
-			log({ evt: "upstream_error", caller: label, rpc: "tools/list", reason: "response_not_json" });
-			return new Response("Upstream unavailable", { status: 502, headers: { "Cache-Control": "no-store" } });
+			return unavailable("response_not_json");
 		}
-		const filtered = toolListMessage(parsed, allowed);
-		if (filtered === "reject") {
-			log({ evt: "upstream_error", caller: label, rpc: "tools/list", reason: "unlistable_tools" });
-			return new Response("Upstream unavailable", { status: 502, headers: { "Cache-Control": "no-store" } });
-		}
-		nextBody = JSON.stringify(filtered);
+		const rewritten = transform(parsed);
+		if (rewritten === "reject") return unavailable("unlistable_tools");
+		nextBody = JSON.stringify(rewritten);
 	}
-
 	return new Response(nextBody, { status: upstream.status, headers });
+}
+
+/** Add the gateway's line to an initialize result's instructions. Anything else passes unchanged. */
+function withInstructions(message: unknown, line: string): unknown {
+	if (!isPlainObject(message) || !isPlainObject(message.result)) return message;
+	const current = typeof message.result.instructions === "string" ? message.result.instructions.trim() : "";
+	return { ...message, result: { ...message.result, instructions: current ? `${current}\n\n${line}` : line } };
 }
 
 /** The namespace's server on the origin: ORIGIN_URL (scheme and host only) + its origin path. */
@@ -319,6 +325,7 @@ export async function forwardToOrigin(
 	caller: Caller | undefined,
 	ns: Namespace,
 	meta: RequestMeta = {},
+	grant?: string,
 ): Promise<Response> {
 	const label = callerLabel(caller);
 	const permittedTools = async (): Promise<Set<string>> => ns.tools;
@@ -401,6 +408,13 @@ export async function forwardToOrigin(
 
 		if (rpcMethod === "tools/call") {
 			const name = isPlainObject(message.params) ? message.params.name : undefined;
+			// The gateway's own tools (src/feature-requests.ts) are answered here and never reach the origin.
+			if (typeof name === "string" && isGatewayTool(ns, name)) {
+				meta.tool = name;
+				const answer = await callGatewayTool(env, ns, message, { client: grant ?? label, surface: surfaceOf(request.headers.get("user-agent")) });
+				log({ evt: "mcp", ns: ns.name, caller: label, http: httpMethod, rpc: rpcMethod, tool: name, status: answer.status, answered: "gateway" });
+				return answer;
+			}
 			if (typeof name !== "string" || !(await permittedTools()).has(name)) {
 				meta.blocked = "tool_not_allowed";
 				if (typeof name === "string") meta.tool = name.slice(0, 64);
@@ -446,10 +460,20 @@ export async function forwardToOrigin(
 	}
 
 	if (rpcMethod === "tools/list") {
-		const filtered = await filterToolsList(upstream, await permittedTools(), label);
+		const allowed = await permittedTools();
+		const extra = gatewayTools(ns);
+		const filtered = await rewriteResponse(upstream, label, "tools/list", (message) => toolListMessage(message, allowed, extra));
 		if (filtered.status === 502 && upstream.status !== 502) meta.upstreamFailed = true;
 		log({ evt: "mcp", ns: ns.name, caller: label, http: httpMethod, rpc: rpcMethod, tool: toolName, status: filtered.status });
 		return filtered;
+	}
+
+	const line = rpcMethod === "initialize" ? requestInstructions(ns) : null;
+	if (line) {
+		const rewritten = await rewriteResponse(upstream, label, "initialize", (message) => withInstructions(message, line));
+		if (rewritten.status === 502 && upstream.status !== 502) meta.upstreamFailed = true;
+		log({ evt: "mcp", ns: ns.name, caller: label, http: httpMethod, rpc: rpcMethod, status: rewritten.status });
+		return rewritten;
 	}
 
 	log({ evt: "mcp", ns: ns.name, caller: label, http: httpMethod, rpc: rpcMethod, tool: toolName, status: upstream.status });

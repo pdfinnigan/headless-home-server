@@ -39,13 +39,26 @@ const kvId = need("kvNamespaceId", /^[0-9a-f]{32}$/, "npx wrangler kv namespace 
 const githubId = need("allowedGithubId", /^[0-9]{1,12}$/, "your numeric GitHub id: curl https://api.github.com/users/<login>");
 if (/^0+$/.test(kvId) || hostname.endsWith("example.com")) fail("the gateway block still has the example values (docs/gateway.md)", 3);
 
+// gateway.featureRequests turns on <name>_feature_request in every namespace (src/feature-requests.ts).
+const requests = gw.featureRequests;
+if (requests !== undefined && (!requests || typeof requests !== "object" || Array.isArray(requests))) fail("gateway.featureRequests must be an object, e.g. { \"admin\": \"ops\" }");
+if (requests?.admin !== undefined && !services.some((s) => s.name === requests.admin)) fail("gateway.featureRequests.admin must name a service with an mcp block");
+if (requests && gw.usageDatabase === false) fail("gateway.featureRequests needs the usage database (gateway.usageDatabase is false)");
+
 const namespaces = {};
 for (const s of services) {
 	const { tools, clients } = s.mcp;
 	if (!Array.isArray(tools) || tools.length === 0) fail(`${s.name}: mcp.tools must list the tools to publish`);
 	if (!Array.isArray(clients)) fail(`${s.name}: mcp.clients must list who may use it (an empty list means nobody)`);
 	if (s.expose?.auth !== "gateway") fail(`${s.name}: has an mcp block, so expose.auth must be "gateway"`);
-	namespaces[s.name] = { tools, clients };
+	const featureRequests = Boolean(requests) && s.mcp.featureRequests !== false;
+	const featureRequestAdmin = Boolean(requests) && requests.admin === s.name;
+	namespaces[s.name] = {
+		tools,
+		clients,
+		...(featureRequests ? { featureRequests } : {}),
+		...(featureRequestAdmin ? { featureRequestAdmin } : {}),
+	};
 }
 // Extra namespaces, e.g. an older URL kept working during a migration: { "mcp": { path, origin, tools, clients } }
 for (const [name, ns] of Object.entries(gw.extraNamespaces ?? {})) {

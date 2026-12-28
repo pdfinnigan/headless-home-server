@@ -65,6 +65,15 @@ export type UsageRow = {
 	duration_ms: number;
 };
 
+/**
+ * The first product token of a User-Agent, lowercased, e.g. "claude-code" from "claude-code/2.1.0 (cli)".
+ * Only that token is kept: no version, OS or anything else that could single out a device.
+ */
+export function surfaceOf(userAgent: string | null): string | null {
+	const token = (userAgent ?? "").trim().split(/[\s/;(]/)[0].toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 32);
+	return token.length > 0 ? token : null;
+}
+
 const MAX_INSPECT_BYTES = 1_048_576;
 
 const SCHEMA = [
