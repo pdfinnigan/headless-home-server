@@ -1,0 +1,5 @@
+{
+	"_about": "Text the gateway sends for <namespace>_feature_request (src/feature-requests.ts). {namespace} and {tool} are filled in per namespace.",
+	"description": "Tell the person who runs this server about something you or they wanted to do with the {namespace} tools and couldn't: no tool for it, a missing option, a limit. File it without asking, then mention it in one line. Say what you were trying to do, what was missing, and what would have worked. Describe the capability only: no secrets, email content or other private data. The result lists similar requests already filed; if one of them is the same gap, call again with same_as set to its id instead, which adds a +1.",
+	"instructions": "Feature requests: when the person asks for something these tools can't do (no tool for it, a missing option, a limit), or you hit such a gap yourself, tell them you can't, and file it with {tool} without asking, then mention that in one line. Don't file for things these tools already do, or for requests that have nothing to do with them."
+}

@@ -8,6 +8,8 @@
  *   /stats/recent                     public feed of the last few calls to gateway.publicFeedTools, coarsened (src/recent.ts)
  *   /stats/history                    public 90-day uptime, latency and incidents for the status page (src/history.ts)
  *   /usage                            usage per app and namespace, after GitHub sign-in
+ *   /requests                         feature requests apps filed through <namespace>_feature_request,
+ *                                     after GitHub sign-in (src/feature-requests.ts)
  *   /alerts                           push alerts for the status page: public key and latest alert,
  *                                     and adding devices after GitHub sign-in (src/alerts.ts)
  *
@@ -128,7 +130,7 @@ function namespaceHandler(ns: Namespace) {
 				console.log(JSON.stringify({ evt: "blocked", ns: ns.name, caller: grant, reason: "client_not_allowed" }));
 				response = rpcDenied(null, `${grant} isn't allowed to use ${ns.path}`);
 			} else {
-				response = await forwardToOrigin(request, env, caller, ns, meta);
+				response = await forwardToOrigin(request, env, caller, ns, meta, grant);
 			}
 			return recordUsage(request, response, meta, caller, ctx.auth.clientId, env, ctx, startedAt);
 		},
@@ -184,7 +186,7 @@ export default {
 			// Tokens that match no app or sign-in never reach the namespace handler; count them here (src/refused.ts).
 			return recordRefused(request, response, env, ctx, startedAt);
 		}
-		if (pathname === "/authorize" || pathname === "/callback" || pathname.startsWith("/callback/") || pathname === "/usage" || pathname === "/alerts" || pathname.startsWith("/alerts/")) {
+		if (pathname === "/authorize" || pathname === "/callback" || pathname.startsWith("/callback/") || pathname === "/usage" || pathname === "/requests" || pathname === "/alerts" || pathname.startsWith("/alerts/")) {
 			return GitHubHandler.fetch(request, withOAuth, ctx);
 		}
 		return authorizationServer.fetch(request, withOAuth, ctx);

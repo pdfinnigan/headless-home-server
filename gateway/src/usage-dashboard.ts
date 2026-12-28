@@ -19,6 +19,7 @@ import {
 	revokeGithubToken,
 } from "./github";
 import { ISSUER } from "./config";
+import { requestsPage, requestsReport, STATUSES } from "./feature-requests";
 import { ensureSchema, FAILURE_OUTCOMES, sqlList } from "./usage";
 
 // "errors" and the recent errors list count real use that failed, from the same constant.
@@ -217,8 +218,8 @@ ${dailyChart(report.daily, clientNames)}
 </main></body></html>`;
 }
 
-/** Paths a sign-in may return to: the usage page and the alerts page (src/alerts.ts), with their query. */
-const RETURN_PATH = /^\/(usage|alerts)(\?[^#]{0,2000})?$/;
+/** Paths a sign-in may return to: the usage, alerts (src/alerts.ts) and feature requests pages, with their query. */
+const RETURN_PATH = /^\/(usage|alerts|requests)(\?[^#]{0,2000})?$/;
 
 /** Whether this request carries the owner's signed session cookie (shared by /usage and /alerts). */
 export async function signedIn(request: Request, env: Cloudflare.Env, nowMs: number): Promise<boolean> {
@@ -267,6 +268,32 @@ usageRoutes.get("/usage", async (c) => {
 		return new Response(JSON.stringify(report, null, 2), { headers: { ...PAGE_HEADERS, "Content-Type": "application/json" } });
 	}
 	return new Response(usagePage(report), { headers: { ...PAGE_HEADERS, "Content-Type": "text/html; charset=utf-8" } });
+});
+
+usageRoutes.get("/requests", async (c) => {
+	const env = c.env;
+	if (!(await signedIn(c.req.raw, env, Date.now()))) return startSignIn(env, `/requests${new URL(c.req.url).search}`);
+	if (!env.USAGE_DB) return new Response("Feature requests are not configured (no USAGE_DB binding).", { status: 503, headers: PAGE_HEADERS });
+	const asked = c.req.query("status") ?? "active";
+	const status = ["active", "all", ...STATUSES].includes(asked) ? asked : "active";
+	const rows = await requestsReport(env.USAGE_DB, status);
+	if (c.req.query("format") === "json") {
+		return new Response(JSON.stringify({ status, requests: rows }, null, 2), { headers: { ...PAGE_HEADERS, "Content-Type": "application/json" } });
+	}
+	return new Response(requestsPage(rows, status), { headers: { ...PAGE_HEADERS, "Content-Type": "text/html; charset=utf-8" } });
+});
+
+usageRoutes.get("/requests", async (c) => {
+	const env = c.env;
+	if (!(await signedIn(c.req.raw, env, Date.now()))) return startSignIn(env, `/requests${new URL(c.req.url).search}`);
+	if (!env.USAGE_DB) return new Response("Feature requests are not configured (no USAGE_DB binding).", { status: 503, headers: PAGE_HEADERS });
+	const asked = c.req.query("status") ?? "active";
+	const status = ["active", "all", ...STATUSES].includes(asked) ? asked : "active";
+	const rows = await requestsReport(env.USAGE_DB, status);
+	if (c.req.query("format") === "json") {
+		return new Response(JSON.stringify({ status, requests: rows }, null, 2), { headers: { ...PAGE_HEADERS, "Content-Type": "application/json" } });
+	}
+	return new Response(requestsPage(rows, status), { headers: { ...PAGE_HEADERS, "Content-Type": "text/html; charset=utf-8" } });
 });
 
 usageRoutes.get("/callback/usage", async (c) => {

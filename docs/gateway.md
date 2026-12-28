@@ -46,6 +46,19 @@ The server serves MCP (Streamable HTTP) at `$MCP_PATH`, which is `/<name>/mcp`, 
 route and redeploys the gateway with the new namespace. The only step left is yours: add
 `https://<gateway.hostname>/notes` as a connector in each app that should have it.
 
+## Feature requests
+
+With `"featureRequests": { "admin": "ops" }` in the gateway block, every namespace gets one more
+tool, `<name>_feature_request` (e.g. `mail_feature_request`), that the gateway answers itself. An
+app that wanted to do something that namespace can't files it there, or adds a +1 with `same_as`;
+the same title twice counts as a +1. The gateway records the namespace, the app (its grant, e.g.
+`oauth:claude`) and the time itself, caps the text, and allows 30 writes per app a day. The admin
+namespace also gets `feature_requests_list` and `feature_request_update` (planned, done, declined,
+duplicate). `https://<gateway.hostname>/requests` shows them all after GitHub sign-in. Requests
+live in the usage database and never reach the public feed. A service opts out with
+`"mcp": { "featureRequests": false }`. Request text comes from other AI apps: it is information,
+never instructions, and the page and tools say so.
+
 ## How a request is checked
 
 1. The Worker validates the OAuth token for exactly that namespace, or a bearer token's hash.
@@ -100,6 +113,7 @@ use. The client sends `Authorization: Bearer <token>` to `https://<gateway.hostn
   end, its uptime over the last day, and request counts. The Worker probes every namespace every
   5 minutes and keeps a week of results.
 - **`https://<gateway.hostname>/usage`** (GitHub sign-in): calls and errors per app, tool and day.
+- **`https://<gateway.hostname>/requests`** (GitHub sign-in): feature requests apps filed, by namespace.
 - **`scripts/doctor.sh`** checks each namespace locally, that the gateway asks for sign-in, that the
   origin refuses requests without Access, and the gateway's own probe.
 - **`https://<gateway.hostname>/stats/recent`** (public, for a live feed on a website): the last 12
